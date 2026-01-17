@@ -1,0 +1,64 @@
+import os, uuid, json
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from typing import List, Dict
+import google.generativeai as genai
+
+# --- CONFIGURATION ---
+# Get your key from: https://aistudio.google.com/app/apikey
+GEMINI_API_KEY = "YOUR_KEY_HERE" 
+genai.configure(api_key=GEMINI_API_KEY)
+model = genai.GenerativeModel('gemini-1.5-flash')
+
+app = FastAPI(title="Aether Clash Massive Engine")
+
+# --- GAME CONSTANTS ---
+CARDS = {
+    "Iron Sentinel": {"mana": 5, "hp": 2500, "dmg": 150, "type": "Tank"},
+    "Aether Archer": {"mana": 3, "hp": 600, "dmg": 90, "type": "Ranged"},
+    "Volt Swarm": {"mana": 3, "hp": 200, "dmg": 50, "type": "Swarm"}
+}
+
+# --- STATE MANAGEMENT ---
+active_battles = {}
+
+class Battle:
+    def __init__(self, bid):
+        self.id = bid
+        self.state = {
+            "p_mana": 5.0, "ai_mana": 5.0,
+            "p_towers": {"L": 2000, "R": 2000},
+            "ai_towers": {"L": 2000, "R": 2000},
+            "units": []
+        }
+
+# --- ENDPOINTS ---
+
+@app.post("/start")
+def start_battle():
+    bid = str(uuid.uuid4())[:6]
+    active_battles[bid] = Battle(bid)
+    return {"battle_id": bid, "message": "Battle Commenced!"}
+
+@app.get("/status/{bid}")
+async def get_status(bid: str):
+    if bid not in active_battles: raise HTTPException(status_code=404)
+    battle = active_battles[bid]
+    
+    # Regen Mana
+    battle.state["p_mana"] = min(10, battle.state["p_mana"] + 0.5)
+    battle.state["ai_mana"] = min(10, battle.state["ai_mana"] + 0.5)
+    
+    # TRIGGER GEMINI AI MOVE
+    if battle.state["ai_mana"] >= 3:
+        prompt = f"Current Game: {json.dumps(battle.state)}. You are AI. Pick a card from {list(CARDS.keys())} and lane (L/R). Return JSON: {{"play": "Name", "lane": "L"}}"
+        try:
+            res = model.generate_content(prompt)
+            move = json.loads(res.text)
+            # Process AI play
+            if move["play"] in CARDS:
+                battle.state["ai_mana"] -= CARDS[move["play"]]["mana"]
+                battle.state["units"].append({"name": move["play"], "owner": "ai", "lane": move["lane"]})
+        except: pass # AI skipped turn
+        
+    return battle.state
